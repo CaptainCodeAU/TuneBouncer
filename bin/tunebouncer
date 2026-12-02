@@ -11,7 +11,8 @@
 #                                     clears its settings)
 #   tunebouncer --selftest            build to a temp folder and run its checks
 #   tunebouncer <verb> ...            anything else goes to the installed app:
-#                                     on, off, status, get, set, log, sweep, help
+#                                     on, off, allow, status, doctor, get, set,
+#                                     log, sweep, help
 #
 # Why it compiles on your Mac: an app built on the Mac it runs on is not
 # blocked by Gatekeeper, so no paid Apple certificate is needed.
