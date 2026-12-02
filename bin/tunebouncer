@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  tunebouncer: build, install and run TuneBouncer
+# ============================================================================
+#   tunebouncer --install             build TuneBouncer.app in ~/Applications
+#                                     (only when the source changed), sign it
+#                                     ad hoc, write its LaunchAgent, start it,
+#                                     and link this command into ~/.local/bin
+#   tunebouncer --uninstall [--purge] stop it; move the LaunchAgent, the app
+#                                     and the link to the Trash (--purge also
+#                                     clears its settings)
+#   tunebouncer --selftest            build to a temp folder and run its checks
+#   tunebouncer <verb> ...            anything else goes to the installed app:
+#                                     on, off, status, get, set, log, sweep, help
+#
+# Why it compiles on your Mac: an app built on the Mac it runs on is not
+# blocked by Gatekeeper, so no paid Apple certificate is needed.
+#
+# Settings for the install itself (environment):
+#   TUNEBOUNCER_APP_DIR  where the app goes (default ~/Applications)
+#   TUNEBOUNCER_BIN_DIR  where the command is linked (default ~/.local/bin,
+#                        only if that folder exists)
+# ============================================================================
+set -uo pipefail
+
+label="com.captaincodeau.tunebouncer"
+app_dir="${TUNEBOUNCER_APP_DIR:-$HOME/Applications}"
+app="$app_dir/TuneBouncer.app"
+exe="$app/Contents/MacOS/TuneBouncer"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+bin_dir="${TUNEBOUNCER_BIN_DIR:-$HOME/.local/bin}"
+link="$bin_dir/tunebouncer"
+uid="$(id -u)"
+
+die() { echo "tunebouncer: $*" >&2; exit 1; }
+
+[ "$(uname -s)" = "Darwin" ] || die "macOS only (this is $(uname -s))"
+
+# This script runs from a checkout (bin/tunebouncer) or from inside the
+# installed app (Contents/Resources/tunebouncer.sh); find the source either way.
+self="$0"
+while [ -L "$self" ]; do
+    target="$(readlink "$self")"
+    case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+if [ -f "$here/../Sources/TuneBouncer.swift" ]; then
+    src="$here/../Sources/TuneBouncer.swift"
+else
+    src="$here/TuneBouncer.swift"
+fi
+script="$here/$(basename "$self")"
+
+src_sum() { shasum -a 256 "$src" | cut -d' ' -f1; }
+
+# to_trash PATH: moves PATH to the Trash. Never deletes for good.
+to_trash() {
+    local p="$1"
+    [ -e "$p" ] || [ -L "$p" ] || return 0
+    if [ -x /usr/bin/trash ]; then
+        /usr/bin/trash "$p" >/dev/null 2>&1
+    fi
+    if [ -e "$p" ] || [ -L "$p" ]; then
+        local abs
+        abs="$(cd "$(dirname "$p")" && pwd)/$(basename "$p")"
+        osascript -e "tell application \"Finder\" to delete (POSIX file \"$abs\" as alias)" >/dev/null 2>&1
+    fi
+    if [ -e "$p" ] || [ -L "$p" ]; then
+        mkdir -p "$HOME/.Trash" 2>/dev/null
+        command mv "$p" "$HOME/.Trash/$(basename "$p").$(date +%Y%m%d-%H%M%S)" 2>/dev/null
+    fi
+    if [ -e "$p" ] || [ -L "$p" ]; then
+        die "could not move $p to the Trash; move it there in Finder"
+    fi
+}
+
+# build DIR: compiles the source into DIR/TuneBouncer for this Mac's chip.
+build() {
+    command -v swiftc >/dev/null || die "swiftc is missing; install Apple's command line tools: xcode-select --install"
+    [ -f "$src" ] || die "source not found: $src"
+    mkdir -p "$1/mc" || die "cannot make $1"
+    swiftc -O -module-cache-path "$1/mc" -o "$1/TuneBouncer" "$src" || die "build failed"
+}
+
+make_temp() { mktemp -d "${TMPDIR:-/tmp}/tunebouncer.XXXXXX" || die "cannot make a temp folder"; }
+
+install() {
+    local sum tmp new
+    sum="$(src_sum)"
+    if [ -x "$exe" ] && [ "$(cat "$app/Contents/Resources/source.sha256" 2>/dev/null)" = "$sum" ]; then
+        echo "tunebouncer: the app is current; not rebuilt"
+    else
+        tmp="$(make_temp)"
+        build "$tmp"
+        new="$tmp/TuneBouncer.app"
+        mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
+        command mv -f "$tmp/TuneBouncer" "$new/Contents/MacOS/TuneBouncer"
+        cp "$src" "$new/Contents/Resources/TuneBouncer.swift"
+        cp "$script" "$new/Contents/Resources/tunebouncer.sh"
+        chmod +x "$new/Contents/Resources/tunebouncer.sh"
+        printf '%s\n' "$sum" >"$new/Contents/Resources/source.sha256"
+        local ver
+        ver="$(sed -n 's/^let tbVersion = "\(.*\)"/\1/p' "$src")"
+        cat >"$new/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>$label</string>
+    <key>CFBundleName</key><string>TuneBouncer</string>
+    <key>CFBundleExecutable</key><string>TuneBouncer</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$ver</string>
+    <key>CFBundleVersion</key><string>$ver</string>
+    <key>LSUIElement</key><true/>
+</dict>
+</plist>
+PLIST
+        codesign --force --sign - --identifier "$label" "$new" >/dev/null 2>&1 || die "codesign failed"
+        launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+        mkdir -p "$app_dir"
+        to_trash "$app"
+        command mv "$new" "$app" || die "could not move the app into $app_dir"
+        to_trash "$tmp"
+        echo "tunebouncer: built $app"
+    fi
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$label</string>
+    <key>ProgramArguments</key>
+    <array><string>$exe</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+PLIST
+    launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$uid" "$plist" ||
+        die "launchctl bootstrap failed; run it by hand to see why: launchctl bootstrap gui/$uid $plist"
+    echo "tunebouncer: installed and started ($plist)"
+    if [ -d "$bin_dir" ]; then
+        ln -sfn "$app/Contents/Resources/tunebouncer.sh" "$link" && echo "tunebouncer: command linked: $link"
+    else
+        echo "tunebouncer: $bin_dir does not exist, so no command link; run it as: $app/Contents/Resources/tunebouncer.sh"
+    fi
+}
+
+uninstall() {
+    local purge="${1:-}"
+    launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+    to_trash "$plist"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$app/Contents/Resources/tunebouncer.sh" ]; then
+        to_trash "$link"
+    fi
+    to_trash "$app"
+    if [ "$purge" = "--purge" ]; then
+        defaults delete "$label" >/dev/null 2>&1 || true
+        echo "tunebouncer: settings cleared"
+    fi
+    echo "tunebouncer: stopped; LaunchAgent and app moved to the Trash. Apple Music can start again."
+}
+
+selftest() {
+    local tmp rc
+    tmp="$(make_temp)"
+    build "$tmp"
+    TUNEBOUNCER_LOG_DIR="$tmp/logs" "$tmp/TuneBouncer" selftest
+    rc=$?
+    to_trash "$tmp"
+    return $rc
+}
+
+case "${1:-}" in
+    --install) install ;;
+    --uninstall) uninstall "${2:-}" ;;
+    --selftest) selftest ;;
+    "" ) [ -x "$exe" ] && exec "$exe" help
+         echo "TuneBouncer is not installed. Install it with: $script --install" ;;
+    *)
+        [ -x "$exe" ] || die "not installed; run: $script --install"
+        exec "$exe" "$@"
+        ;;
+esac
