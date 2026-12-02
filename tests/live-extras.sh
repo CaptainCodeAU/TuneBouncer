@@ -19,10 +19,18 @@ wait_music() {
 orig_repl="$("$tb" get replacementApp)"
 orig_icon="$("$tb" get menuBarIcon)"
 orig_level="$("$tb" get logLevel)"
+# Which keys were stored at all: a key left unset takes its default, and
+# "set" would write the default out as a stored key, so those are deleted again.
+domain="com.captaincodeau.tunebouncer"
+unset_keys=""
+for k in replacementApp menuBarIcon logLevel; do
+    defaults read "$domain" "$k" >/dev/null 2>&1 || unset_keys="$unset_keys $k"
+done
 restore() {
     "$tb" set replacementApp "${orig_repl:-off}" >/dev/null
     "$tb" set menuBarIcon "$orig_icon" >/dev/null
     "$tb" set logLevel "$orig_level" >/dev/null
+    for k in $unset_keys; do defaults delete "$domain" "$k" >/dev/null 2>&1; done
     pkill -x Music
 }
 trap restore EXIT

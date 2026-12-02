@@ -17,6 +17,8 @@ wait_music() { # wait_music running|gone SECONDS
 
 "$tb" status >/dev/null || fail "the agent is not running; install it first: bin/tunebouncer --install"
 [ "$("$tb" get enabled)" = "on" ] || fail "TuneBouncer is off; switch it on: tunebouncer on"
+enabled_was_unset=""
+defaults read com.captaincodeau.tunebouncer enabled >/dev/null 2>&1 || enabled_was_unset=1
 music_running && { pkill -x Music; wait_music gone 10 || fail "Music was running and would not stop"; }
 
 # Until Music quits.
@@ -55,6 +57,8 @@ echo "ok   allow off: Music was closed again at once"
 "$tb" off >/dev/null
 out="$("$tb" allow 5m)"
 "$tb" on >/dev/null
+# "on" stores enabled; if it was unset before (the default, on), unset it again.
+[ -n "$enabled_was_unset" ] && defaults delete com.captaincodeau.tunebouncer enabled >/dev/null 2>&1
 echo "$out" | grep -q "Changed nothing" || fail "allow while off did not say it changed nothing"
 [ "$("$tb" status --json | sed -n 's/.*"allowance": "\([^"]*\)".*/\1/p')" = "none" ] || fail "allow while off set an allowance"
 echo "ok   allow while off: says so and changes nothing"
